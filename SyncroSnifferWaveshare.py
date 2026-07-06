@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ except Exception as exc:
 
 
 CONFIG_FILE = "syncro_sniffer_config.json"
+STARTUP_SHORTCUT = "SyncroSnifferWaveshare.lnk"
 
 
 def modbus_crc(data: bytes) -> int:
@@ -78,6 +80,9 @@ class VelocidadSnifferApp(tk.Tk):
         self.hidden_click_timer = None
         self.config_window_open = False
         self.last_valid_frame_time = 0.0
+        self.last_speed_screen_update = 0.0
+        self.pending_speed_after_id = None
+        self.pending_speed_text = None
 
         self.last_frame_var = tk.StringVar(value="-")
         self.last_detail_var = tk.StringVar(value="-")
@@ -89,6 +94,8 @@ class VelocidadSnifferApp(tk.Tk):
         self.slave_var = tk.StringVar(value=str(self.config_data["slave_filter"]))
         self.reg_var = tk.StringVar(value=str(self.config_data["register_filter"]))
         self.scale_var = tk.StringVar(value=str(self.config_data["scale"]))
+        self.refresh_ms_var = tk.StringVar(value=str(self.config_data["display_refresh_ms"]))
+        self.start_with_windows_var = tk.BooleanVar(value=self.is_startup_enabled())
 
         self.speed_var = tk.StringVar(value="--.-")
         self.unit_var = tk.StringVar(value="m/min")
@@ -143,6 +150,12 @@ class VelocidadSnifferApp(tk.Tk):
             # Si manda valor directo, poner 1.
             "scale": 10,
 
+            # Tiempo minimo entre cambios visibles de velocidad.
+            # Si llegan muchos datos por segundo, se muestra solo el ultimo valor de cada intervalo.
+            "display_refresh_ms": 500,
+
+            "start_with_windows": False,
+
             "logo_file": "logo.png"
         }
 
@@ -171,6 +184,8 @@ class VelocidadSnifferApp(tk.Tk):
         self.config_data["slave_filter"] = self.slave_var.get().strip()
         self.config_data["register_filter"] = self.reg_var.get().strip()
         self.config_data["scale"] = float(self.scale_var.get().replace(",", "."))
+        self.config_data["display_refresh_ms"] = int(self.refresh_ms_var.get())
+        self.config_data["start_with_windows"] = bool(self.start_with_windows_var.get())
 
         with open(self.get_config_path(), "w", encoding="utf-8") as file:
             json.dump(self.config_data, file, indent=4)
@@ -183,43 +198,37 @@ class VelocidadSnifferApp(tk.Tk):
         header.pack(fill="x", side="top")
         header.pack_propagate(False)
 
-        logo_box = tk.Frame(header, bg="#05080C", width=360, height=140)
-        logo_box.pack(side="left", padx=34, pady=10)
-        logo_box.pack_propagate(False)
-
-        self._load_logo(logo_box)
-
         clock_box = tk.Frame(header, bg="#05080C")
-        clock_box.pack(side="right", padx=40, pady=20)
-
-        tk.Label(
-            clock_box,
-            textvariable=self.time_var,
-            bg="#05080C",
-            fg="#F8FAFC",
-            font=("Segoe UI", 34, "bold")
-        ).pack(anchor="e")
+        clock_box.pack(expand=True, pady=26)
 
         tk.Label(
             clock_box,
             textvariable=self.date_var,
             bg="#05080C",
             fg="#38BDF8",
-            font=("Segoe UI", 15, "bold")
-        ).pack(anchor="e")
+            font=("Segoe UI", 34, "bold")
+        ).pack(side="left", padx=(0, 34))
+
+        tk.Label(
+            clock_box,
+            textvariable=self.time_var,
+            bg="#05080C",
+            fg="#F8FAFC",
+            font=("Segoe UI", 48, "bold")
+        ).pack(side="left")
 
         center = tk.Frame(root, bg="#05080C")
         center.pack(fill="both", expand=True)
 
         speed_container = tk.Frame(center, bg="#05080C")
-        speed_container.place(relx=0.5, rely=0.52, anchor="center")
+        speed_container.place(relx=0.5, rely=0.46, anchor="center")
 
         tk.Label(
             speed_container,
             textvariable=self.speed_var,
             bg="#05080C",
             fg="#FFFFFF",
-            font=("Segoe UI", 470, "bold")
+            font=("Segoe UI", 430, "bold")
         ).pack()
 
         tk.Label(
@@ -227,8 +236,8 @@ class VelocidadSnifferApp(tk.Tk):
             textvariable=self.unit_var,
             bg="#05080C",
             fg="#38BDF8",
-            font=("Segoe UI", 48, "bold")
-        ).pack(pady=(0, 10))
+            font=("Segoe UI", 58, "bold")
+        ).pack(pady=(0, 0))
 
         footer = tk.Frame(root, bg="#05080C", height=70)
         footer.pack(fill="x", side="bottom")
@@ -325,7 +334,7 @@ class VelocidadSnifferApp(tk.Tk):
 
         win = tk.Toplevel(self)
         win.title("Configuracion Syncro Sniffer")
-        win.geometry("720x640")
+        win.geometry("760x760")
         win.configure(bg="#0F172A")
         win.attributes("-topmost", True)
         win.transient(self)
@@ -429,6 +438,29 @@ class VelocidadSnifferApp(tk.Tk):
             font=("Segoe UI", 12)
         ).grid(row=4, column=1, sticky="ew", padx=10, pady=8)
 
+        self._config_label(form, "Refresco pantalla (ms)", 5)
+
+        tk.Entry(
+            form,
+            textvariable=self.refresh_ms_var,
+            bg="#E2E8F0",
+            fg="#020617",
+            relief="flat",
+            font=("Segoe UI", 12)
+        ).grid(row=5, column=1, sticky="ew", padx=10, pady=8)
+
+        tk.Checkbutton(
+            form,
+            text="Iniciar automaticamente con Windows",
+            variable=self.start_with_windows_var,
+            bg="#0F172A",
+            fg="#E2E8F0",
+            selectcolor="#1E293B",
+            activebackground="#0F172A",
+            activeforeground="#FFFFFF",
+            font=("Segoe UI", 11, "bold")
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(10, 4))
+
         form.columnconfigure(1, weight=1)
 
         tk.Label(
@@ -436,7 +468,8 @@ class VelocidadSnifferApp(tk.Tk):
             text=(
                 "ID vacio = acepta cualquier modulo | ID 0 = broadcast\n"
                 "Registro vacio = toma el primer registro escrito del frame\n"
-                "Escala 10 = velocidad x10 | Escala 1 = valor directo"
+                "Escala 10 = velocidad x10 | Escala 1 = valor directo\n"
+                "Refresco pantalla: descarta cambios intermedios si llegan demasiado rapido"
             ),
             bg="#0F172A",
             fg="#94A3B8",
@@ -499,6 +532,19 @@ class VelocidadSnifferApp(tk.Tk):
 
         tk.Button(
             buttons,
+            text="REINICIAR Y ABRIR BIOS / UEFI",
+            command=self.restart_to_bios,
+            bg="#F97316",
+            fg="#020617",
+            activebackground="#FB923C",
+            activeforeground="#020617",
+            relief="flat",
+            font=("Segoe UI", 12, "bold"),
+            height=2
+        ).pack(fill="x", pady=(0, 10))
+
+        tk.Button(
+            buttons,
             text="CANCELAR",
             command=on_close,
             bg="#334155",
@@ -532,17 +578,86 @@ class VelocidadSnifferApp(tk.Tk):
         else:
             self.port_var.set("")
 
+    def get_startup_shortcut_path(self):
+        startup = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+        return os.path.join(startup, STARTUP_SHORTCUT)
+
+    def get_startup_command(self):
+        if getattr(sys, "frozen", False):
+            return sys.executable, ""
+
+        script_path = os.path.join(self.get_base_path(), "SyncroSnifferWaveshare.py")
+        venv_pythonw = os.path.join(self.get_base_path(), ".venv", "Scripts", "pythonw.exe")
+
+        if os.path.exists(venv_pythonw):
+            return venv_pythonw, f'"{script_path}"'
+
+        return "pythonw.exe", f'"{script_path}"'
+
+    def is_startup_enabled(self):
+        return os.path.exists(self.get_startup_shortcut_path())
+
+    def set_startup_enabled(self, enabled):
+        shortcut = self.get_startup_shortcut_path()
+
+        if not enabled:
+            if os.path.exists(shortcut):
+                os.remove(shortcut)
+            return
+
+        target, arguments = self.get_startup_command()
+        workdir = self.get_base_path()
+
+        def ps_text(text):
+            return "'" + text.replace("'", "''") + "'"
+
+        script = (
+            "$shell=New-Object -ComObject WScript.Shell;"
+            f"$s=$shell.CreateShortcut({ps_text(shortcut)});"
+            f"$s.TargetPath={ps_text(target)};"
+            f"$s.Arguments={ps_text(arguments)};"
+            f"$s.WorkingDirectory={ps_text(workdir)};"
+            "$s.WindowStyle=7;"
+            "$s.Save()"
+        )
+
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+            check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+
+    def restart_to_bios(self):
+        if not messagebox.askyesno(
+            "Reiniciar a BIOS / UEFI",
+            "La PC se va a reiniciar ahora e intentara entrar al firmware BIOS/UEFI.\n\nContinuar?"
+        ):
+            return
+
+        try:
+            subprocess.run(
+                ["shutdown", "/r", "/fw", "/t", "0"],
+                check=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+        except Exception as exc:
+            messagebox.showerror("Error", f"No pude iniciar el reinicio a BIOS/UEFI:\n{exc}")
+
     def save_config_and_restart(self, win):
         try:
             port = self.port_var.get().strip()
             baud = int(self.baud_var.get())
             scale = float(self.scale_var.get().replace(",", "."))
+            refresh_ms = int(self.refresh_ms_var.get())
 
             if not port:
                 raise ValueError("Selecciona un puerto COM")
 
             if scale == 0:
                 raise ValueError("La escala no puede ser cero")
+
+            if not (50 <= refresh_ms <= 10000):
+                raise ValueError("El refresco debe estar entre 50 y 10000 ms")
 
             slave_filter = parse_optional_int(self.slave_var.get())
             register_filter = parse_optional_int(self.reg_var.get())
@@ -556,6 +671,7 @@ class VelocidadSnifferApp(tk.Tk):
             self.port_var.set(port)
             self.baud_var.set(str(baud))
             self.scale_var.set(str(scale))
+            self.refresh_ms_var.set(str(refresh_ms))
 
             if slave_filter is None:
                 self.slave_var.set("")
@@ -568,6 +684,7 @@ class VelocidadSnifferApp(tk.Tk):
                 self.reg_var.set(str(register_filter))
 
             self.save_config()
+            self.set_startup_enabled(self.start_with_windows_var.get())
 
         except Exception as exc:
             messagebox.showerror("Error", f"Configuracion invalida:\n{exc}")
@@ -858,8 +975,43 @@ class VelocidadSnifferApp(tk.Tk):
         self._set_speed(speed)
 
     def _set_speed(self, speed):
-        self.after(0, lambda: self.speed_var.set(f"{speed:.1f}"))
-        self.after(0, lambda: self.status_var.set(""))
+        speed_text = f"{speed:.1f}"
+        self.after(0, lambda: self._set_speed_throttled(speed_text))
+
+    def _set_speed_throttled(self, speed_text):
+        try:
+            refresh_ms = max(50, int(self.refresh_ms_var.get()))
+        except Exception:
+            refresh_ms = 500
+
+        now = time.time()
+        elapsed_ms = (now - self.last_speed_screen_update) * 1000
+
+        if elapsed_ms >= refresh_ms:
+            self.speed_var.set(speed_text)
+            self.status_var.set("")
+            self.last_speed_screen_update = now
+            self.pending_speed_text = None
+            self.pending_speed_after_id = None
+            return
+
+        self.pending_speed_text = speed_text
+
+        if self.pending_speed_after_id is None:
+            delay_ms = max(1, int(refresh_ms - elapsed_ms))
+            self.pending_speed_after_id = self.after(delay_ms, self._flush_pending_speed)
+
+    def _flush_pending_speed(self):
+        self.pending_speed_after_id = None
+
+        if self.pending_speed_text is None:
+            return
+
+        speed_text = self.pending_speed_text
+        self.pending_speed_text = None
+        self.speed_var.set(speed_text)
+        self.status_var.set("")
+        self.last_speed_screen_update = time.time()
 
     def _set_status(self, text):
         self.after(0, lambda: self.status_var.set(text))
