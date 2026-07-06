@@ -1,0 +1,8 @@
+{
+    "port": "COM22",
+    "baud": 9600,
+    "slave_filter": "",
+    "register_filter": "4",
+    "scale": 44.44444444444,
+    "logo_file": "logo.png"
+}
