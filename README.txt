@@ -87,3 +87,18 @@ dist\SyncroSnifferWaveshare.exe
 ARRANCAR CON WINDOWS
 Ejecutar instalar_inicio_windows.bat.
 Para quitarlo, ejecutar quitar_inicio_windows.bat.
+
+TEMPERATURA Y HUMEDAD (ARDUINO UNO + DHT11 AZUL)
+El monitor tambien puede leer un segundo puerto USB independiente y mostrar temperatura y humedad en pantalla completa.
+
+1) Abrir Arduino/MonitorTemperaturaHumedad/MonitorTemperaturaHumedad.ino con Arduino IDE.
+2) Seleccionar placa "Arduino Uno" y el puerto de la placa, y pulsar Subir. No requiere bibliotecas externas.
+3) Conectar el modulo DHT11 azul de 3 pines:
+   - S / DATA a D2
+   - + / VCC a 5V
+   - - / GND a GND
+4) Cerrar el monitor serie del Arduino IDE para dejar libre el puerto.
+5) Abrir la configuracion de Syncro Sniffer y elegir ese puerto en "Puerto COM Arduino / DHT11".
+6) Dejar "Baudios Arduino" en 9600, guardar y arrancar.
+
+El puerto del Arduino debe ser diferente del puerto del conversor USB-RS485. El programa vuelve a intentar automaticamente si se desconecta el cable. Un DHT11 se actualiza aproximadamente cada 2 segundos.
