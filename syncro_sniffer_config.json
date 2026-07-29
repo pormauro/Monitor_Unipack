@@ -5,6 +5,8 @@
     "register_filter": "4",
     "scale": 44.44444444444,
     "display_refresh_ms": 500,
+    "environment_port": "",
+    "environment_baud": 9600,
     "start_with_windows": true,
     "logo_file": "logo.png"
 }

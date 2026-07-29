@@ -61,6 +61,31 @@ def parse_optional_int(text: str):
     return int(text)
 
 
+def parse_environment_line(line: str):
+    """Parsea la linea ASCII enviada por el Arduino: TEMP:23.4,HUM:55.0."""
+    values = {}
+
+    for field in line.strip().split(","):
+        if ":" not in field:
+            continue
+        key, value = field.split(":", 1)
+        values[key.strip().upper()] = value.strip()
+
+    if "TEMP" not in values or "HUM" not in values:
+        return None
+
+    try:
+        temperature = float(values["TEMP"].replace(",", "."))
+        humidity = float(values["HUM"].replace(",", "."))
+    except ValueError:
+        return None
+
+    if not (-40 <= temperature <= 80 and 0 <= humidity <= 100):
+        return None
+
+    return temperature, humidity
+
+
 class VelocidadSnifferApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -73,6 +98,9 @@ class VelocidadSnifferApp(tk.Tk):
         self.ser = None
         self.running = False
         self.thread = None
+        self.environment_ser = None
+        self.environment_running = False
+        self.environment_thread = None
         self.rx_buffer = bytearray()
         self.logo_image = None
 
@@ -80,6 +108,7 @@ class VelocidadSnifferApp(tk.Tk):
         self.hidden_click_timer = None
         self.config_window_open = False
         self.last_valid_frame_time = 0.0
+        self.last_environment_time = 0.0
         self.last_speed_screen_update = 0.0
         self.pending_speed_after_id = None
         self.pending_speed_text = None
@@ -95,6 +124,8 @@ class VelocidadSnifferApp(tk.Tk):
         self.reg_var = tk.StringVar(value=str(self.config_data["register_filter"]))
         self.scale_var = tk.StringVar(value=str(self.config_data["scale"]))
         self.refresh_ms_var = tk.StringVar(value=str(self.config_data["display_refresh_ms"]))
+        self.environment_port_var = tk.StringVar(value=str(self.config_data["environment_port"]))
+        self.environment_baud_var = tk.StringVar(value=str(self.config_data["environment_baud"]))
         self.start_with_windows_var = tk.BooleanVar(value=self.is_startup_enabled())
 
         self.speed_var = tk.StringVar(value="--.-")
@@ -102,6 +133,9 @@ class VelocidadSnifferApp(tk.Tk):
         self.date_var = tk.StringVar(value="")
         self.time_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="INICIANDO")
+        self.temperature_var = tk.StringVar(value="--.-")
+        self.humidity_var = tk.StringVar(value="--.-")
+        self.environment_status_var = tk.StringVar(value="SENSOR SIN CONEXION")
 
         self.bind("<Escape>", self.exit_fullscreen)
         self.bind("<F11>", self.toggle_fullscreen)
@@ -154,6 +188,10 @@ class VelocidadSnifferApp(tk.Tk):
             # Si llegan muchos datos por segundo, se muestra solo el ultimo valor de cada intervalo.
             "display_refresh_ms": 500,
 
+            # Puerto USB del Arduino Uno con el sensor DHT11.
+            "environment_port": "",
+            "environment_baud": 9600,
+
             "start_with_windows": False,
 
             "logo_file": "logo.png"
@@ -185,6 +223,8 @@ class VelocidadSnifferApp(tk.Tk):
         self.config_data["register_filter"] = self.reg_var.get().strip()
         self.config_data["scale"] = float(self.scale_var.get().replace(",", "."))
         self.config_data["display_refresh_ms"] = int(self.refresh_ms_var.get())
+        self.config_data["environment_port"] = self.environment_port_var.get().strip()
+        self.config_data["environment_baud"] = int(self.environment_baud_var.get())
         self.config_data["start_with_windows"] = bool(self.start_with_windows_var.get())
 
         with open(self.get_config_path(), "w", encoding="utf-8") as file:
@@ -239,6 +279,16 @@ class VelocidadSnifferApp(tk.Tk):
             font=("Segoe UI", 58, "bold")
         ).pack(pady=(0, 0))
 
+        environment = tk.Frame(center, bg="#0F172A", padx=34, pady=18)
+        environment.place(relx=0.96, rely=0.88, anchor="se")
+
+        self._environment_value(environment, "TEMPERATURA", self.temperature_var, "°C", 0, "#F97316")
+        self._environment_value(environment, "HUMEDAD", self.humidity_var, "%", 1, "#38BDF8")
+        tk.Label(
+            environment, textvariable=self.environment_status_var, bg="#0F172A",
+            fg="#64748B", font=("Segoe UI", 9, "bold")
+        ).grid(row=2, column=0, columnspan=3, sticky="e", pady=(8, 0))
+
         footer = tk.Frame(root, bg="#05080C", height=70)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
@@ -250,6 +300,20 @@ class VelocidadSnifferApp(tk.Tk):
             fg="#1E293B",
             font=("Segoe UI", 11, "bold")
         ).pack(side="right", padx=32, pady=20)
+
+    def _environment_value(self, parent, title, variable, unit, row, color):
+        tk.Label(
+            parent, text=title, bg="#0F172A", fg="#94A3B8",
+            font=("Segoe UI", 12, "bold")
+        ).grid(row=row, column=0, sticky="e", padx=(0, 14), pady=3)
+        tk.Label(
+            parent, textvariable=variable, bg="#0F172A", fg=color,
+            font=("Segoe UI", 34, "bold"), width=5, anchor="e"
+        ).grid(row=row, column=1, sticky="e")
+        tk.Label(
+            parent, text=unit, bg="#0F172A", fg=color,
+            font=("Segoe UI", 18, "bold")
+        ).grid(row=row, column=2, sticky="w", padx=(5, 0))
 
     def _load_logo(self, parent):
         logo_file = self.config_data.get("logo_file", "logo.png")
@@ -334,7 +398,7 @@ class VelocidadSnifferApp(tk.Tk):
 
         win = tk.Toplevel(self)
         win.title("Configuracion Syncro Sniffer")
-        win.geometry("760x760")
+        win.geometry("800x900")
         win.configure(bg="#0F172A")
         win.attributes("-topmost", True)
         win.transient(self)
@@ -449,6 +513,36 @@ class VelocidadSnifferApp(tk.Tk):
             font=("Segoe UI", 12)
         ).grid(row=5, column=1, sticky="ew", padx=10, pady=8)
 
+        self._config_label(form, "Puerto COM Arduino / DHT11", 6)
+
+        environment_port_combo = ttk.Combobox(
+            form,
+            textvariable=self.environment_port_var,
+            values=ports,
+            width=34,
+            state="readonly"
+        )
+        environment_port_combo.grid(row=6, column=1, sticky="ew", padx=10, pady=8)
+
+        tk.Button(
+            form,
+            text="Actualizar",
+            command=lambda: self.refresh_environment_ports(environment_port_combo),
+            bg="#334155",
+            fg="#FFFFFF",
+            relief="flat",
+            font=("Segoe UI", 10, "bold")
+        ).grid(row=6, column=2, padx=8, pady=8)
+
+        self._config_label(form, "Baudios Arduino", 7)
+
+        ttk.Combobox(
+            form,
+            textvariable=self.environment_baud_var,
+            values=["9600", "19200", "38400", "57600", "115200"],
+            width=34
+        ).grid(row=7, column=1, sticky="ew", padx=10, pady=8)
+
         tk.Checkbutton(
             form,
             text="Iniciar automaticamente con Windows",
@@ -459,7 +553,7 @@ class VelocidadSnifferApp(tk.Tk):
             activebackground="#0F172A",
             activeforeground="#FFFFFF",
             font=("Segoe UI", 11, "bold")
-        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(10, 4))
+        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 4))
 
         form.columnconfigure(1, weight=1)
 
@@ -469,7 +563,9 @@ class VelocidadSnifferApp(tk.Tk):
                 "ID vacio = acepta cualquier modulo | ID 0 = broadcast\n"
                 "Registro vacio = toma el primer registro escrito del frame\n"
                 "Escala 10 = velocidad x10 | Escala 1 = valor directo\n"
-                "Refresco pantalla: descarta cambios intermedios si llegan demasiado rapido"
+                "Refresco pantalla: descarta cambios intermedios si llegan demasiado rapido\n"
+                "Arduino: cargar Arduino/MonitorTemperaturaHumedad/MonitorTemperaturaHumedad.ino, "
+                "conectar el DHT11 al pin 2 y elegir aqui su puerto USB"
             ),
             bg="#0F172A",
             fg="#94A3B8",
@@ -578,6 +674,19 @@ class VelocidadSnifferApp(tk.Tk):
         else:
             self.port_var.set("")
 
+    def refresh_environment_ports(self, combo):
+        ports = [p.device for p in list_ports.comports()]
+        combo["values"] = ports
+        current = self.environment_port_var.get().strip()
+
+        if current in ports:
+            self.environment_port_var.set(current)
+        elif ports:
+            available = [port for port in ports if port != self.port_var.get().strip()]
+            self.environment_port_var.set(available[0] if available else "")
+        else:
+            self.environment_port_var.set("")
+
     def get_startup_shortcut_path(self):
         startup = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
         return os.path.join(startup, STARTUP_SHORTCUT)
@@ -649,6 +758,8 @@ class VelocidadSnifferApp(tk.Tk):
             baud = int(self.baud_var.get())
             scale = float(self.scale_var.get().replace(",", "."))
             refresh_ms = int(self.refresh_ms_var.get())
+            environment_port = self.environment_port_var.get().strip()
+            environment_baud = int(self.environment_baud_var.get())
 
             if not port:
                 raise ValueError("Selecciona un puerto COM")
@@ -658,6 +769,12 @@ class VelocidadSnifferApp(tk.Tk):
 
             if not (50 <= refresh_ms <= 10000):
                 raise ValueError("El refresco debe estar entre 50 y 10000 ms")
+
+            if environment_port and environment_port == port:
+                raise ValueError("El sniffer y el Arduino deben usar puertos COM diferentes")
+
+            if environment_baud <= 0:
+                raise ValueError("Los baudios del Arduino deben ser mayores que cero")
 
             slave_filter = parse_optional_int(self.slave_var.get())
             register_filter = parse_optional_int(self.reg_var.get())
@@ -672,6 +789,8 @@ class VelocidadSnifferApp(tk.Tk):
             self.baud_var.set(str(baud))
             self.scale_var.set(str(scale))
             self.refresh_ms_var.set(str(refresh_ms))
+            self.environment_port_var.set(environment_port)
+            self.environment_baud_var.set(str(environment_baud))
 
             if slave_filter is None:
                 self.slave_var.set("")
@@ -719,10 +838,14 @@ class VelocidadSnifferApp(tk.Tk):
             if seconds_without_data > 6:
                 self.status_var.set("SIN DATOS")
 
+        if self.environment_running and self.last_environment_time > 0:
+            if time.time() - self.last_environment_time > 8:
+                self.environment_status_var.set("SENSOR SIN DATOS")
+
         self.after(1000, self.update_watchdog)
 
     def auto_start(self):
-        if self.running or self.config_window_open:
+        if self.config_window_open:
             return
 
         ports = [p.device for p in list_ports.comports()]
@@ -732,10 +855,12 @@ class VelocidadSnifferApp(tk.Tk):
                 self.port_var.set(ports[0])
             else:
                 self.status_var.set("SIN PUERTO")
-                self.after(3000, self.auto_start)
-                return
 
-        self.start_reading(show_errors=False)
+        if self.port_var.get().strip() and not self.running:
+            self.start_reading(show_errors=False)
+
+        if not self.environment_running:
+            self.start_environment_reading(show_errors=False)
 
     def start_reading(self, show_errors=True):
         if self.running:
@@ -829,6 +954,82 @@ class VelocidadSnifferApp(tk.Tk):
 
         self.ser = None
         self.status_var.set("DETENIDO")
+        self.stop_environment_reading()
+
+    def start_environment_reading(self, show_errors=True):
+        port = self.environment_port_var.get().strip()
+
+        if self.environment_running:
+            return
+
+        if not port:
+            self.environment_status_var.set("CONFIGURAR PUERTO ARDUINO")
+            return
+
+        if port == self.port_var.get().strip():
+            self.environment_status_var.set("PUERTO ARDUINO INVALIDO")
+            return
+
+        try:
+            self.environment_ser = serial.Serial(
+                port=port,
+                baudrate=int(self.environment_baud_var.get()),
+                bytesize=8,
+                parity="N",
+                stopbits=1,
+                timeout=1.0
+            )
+            self.environment_ser.reset_input_buffer()
+        except Exception as exc:
+            self.environment_ser = None
+            self.environment_status_var.set("ARDUINO SIN CONEXION")
+            if show_errors:
+                messagebox.showerror("Error", f"No pude abrir el Arduino en {port}:\n{exc}")
+            else:
+                self.after(3000, self.auto_start)
+            return
+
+        self.environment_running = True
+        self.last_environment_time = 0.0
+        self.environment_status_var.set("ESPERANDO SENSOR")
+        self.environment_thread = threading.Thread(target=self._environment_read_loop, daemon=True)
+        self.environment_thread.start()
+
+    def stop_environment_reading(self):
+        self.environment_running = False
+        if self.environment_ser:
+            try:
+                self.environment_ser.close()
+            except Exception:
+                pass
+        self.environment_ser = None
+
+    def _environment_read_loop(self):
+        while self.environment_running:
+            try:
+                raw_line = self.environment_ser.readline()
+                if not raw_line:
+                    continue
+                reading = parse_environment_line(raw_line.decode("ascii", errors="ignore"))
+                if reading is not None:
+                    temperature, humidity = reading
+                    self.last_environment_time = time.time()
+                    self.after(0, lambda t=temperature, h=humidity: self._set_environment(t, h))
+            except Exception:
+                if self.environment_running:
+                    self.after(0, self._environment_serial_error)
+                return
+
+    def _set_environment(self, temperature, humidity):
+        self.temperature_var.set(f"{temperature:.1f}")
+        self.humidity_var.set(f"{humidity:.1f}")
+        self.environment_status_var.set("")
+
+    def _environment_serial_error(self):
+        self.stop_environment_reading()
+        self.environment_status_var.set("ARDUINO SIN CONEXION")
+        if not self.config_window_open:
+            self.after(3000, self.auto_start)
 
     def _read_loop(self, slave_filter, register_filter, scale):
         while self.running:
